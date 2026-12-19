@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ช่อลิลลี่ดิจิทัล — ไม่มีวันเหี่ยว</title>
+<meta name="claude:search" content="A rotating bouquet of lilies generated entirely by code and drawn as a grid of tiny cross-stitch style cells on a black background. Drag to rotate, switch flower colour, reroll a new random bouquet, and change stitch size. Also known as a procedural 3D flower, generative art or pixel bouquet.">
+<style>
+:root{--bg:#07050a;--fg:#f3e4ee;--dim:#a58fa0;--acc:#e6529a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Thai",sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:fixed;inset:0;touch-action:none;cursor:grab}
+#stage:active{cursor:grabbing}
+canvas{display:block;width:100%;height:100%}
+header{position:fixed;top:0;left:0;right:0;padding:14px 18px;pointer-events:none;text-shadow:0 1px 6px #000}
+header h1{margin:0;font-size:17px;font-weight:600;letter-spacing:.2px}
+header p{margin:3px 0 0;font-size:12.5px;color:var(--dim)}
+</style>
+<div id="stage"><canvas id="cv"></canvas></div>
+<header>
+  <h1>ดอกไม้ดิจิทัลที่ไม่มีวันเหี่ยว</h1>
+  <p>สร้างจากโค้ดล้วนๆ · ลากนิ้วเพื่อหมุนดู</p>
+</header>
+
+<style>
+#ui{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:10px 14px;justify-content:center;align-items:center;background:linear-gradient(to top,rgba(7,5,10,.92),rgba(7,5,10,0))}
+.sw{display:flex;gap:8px}
+.sw button{width:30px;height:30px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
+.sw button[aria-pressed=true]{border-color:#fff}
+.btn{background:#1c1420;color:var(--fg);border:1px solid #3a2a40;border-radius:999px;padding:8px 14px;font-size:13px;cursor:pointer}
+.btn:hover{background:#2a1d30}
+.btn[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+label.rg{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--dim)}
+label.rg input{width:110px;accent-color:var(--acc)}
+</style>
+<div id="ui">
+  <div class="sw" id="sw">
+    <button data-p="pink" aria-label="ชมพู" style="background:#e2469a" aria-pressed="true"></button>
+    <button data-p="white" aria-label="ขาว" style="background:#f4efe4" aria-pressed="false"></button>
+    <button data-p="orange" aria-label="ส้ม" style="background:#f58a2a" aria-pressed="false"></button>
+    <button data-p="violet" aria-label="ม่วง" style="background:#9a58d6" aria-pressed="false"></button>
+  </div>
+  <button class="btn" id="re">สุ่มช่อใหม่</button>
+  <button class="btn" id="replay">เล่นอีกครั้ง</button>
+  <button class="btn" id="spin" aria-pressed="true">หมุนอัตโนมัติ</button>
+  <label class="rg">ขนาดเม็ดปัก <input id="cs" type="range" min="4" max="12" value="7"></label>
+</div>
+
+<script>
+// ---------- helpers ----------
+const TAU=Math.PI*2;
+const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+const sm=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const nrm=v=>{const l=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/l,v[1]/l,v[2]/l]};
+const crs=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const h2=(i,j,s)=>{const x=Math.sin(i*127.1+j*311.7+s*74.7)*43758.5453;return x-Math.floor(x)};
+function rng(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+const PALS={
+  pink:{edge:[252,205,228],mid:[226,70,150],dark:[150,20,95],rib:[250,235,200],spot:[110,10,60],throat:[205,225,130],paper:[232,150,185],anther:[150,60,20]},
+  white:{edge:[255,255,250],mid:[245,240,228],dark:[205,195,170],rib:[215,235,170],spot:[190,110,80],throat:[205,225,130],paper:[225,200,215],anther:[190,90,30]},
+  orange:{edge:[255,214,140],mid:[246,134,40],dark:[190,60,20],rib:[255,235,170],spot:[120,30,10],throat:[220,225,120],paper:[240,170,110],anther:[110,40,15]},
+  violet:{edge:[225,200,250],mid:[150,85,214],dark:[85,35,140],rib:[240,235,210],spot:[50,10,90],throat:[205,225,130],paper:[190,150,225],anther:[160,70,20]}
+};
+const DENS=1800; // points per world unit^2
+
+// ---------- bouquet generation ----------
+function build(palName,seed){
+  const pal=PALS[palName], rand=rng(seed);
+  const pts=[];
+  const add=(p,n,c)=>pts.push(p[0],p[1],p[2],n[0],n[1],n[2],c[0],c[1],c[2]);
+
+  // wrapping paper: layered cones
+  const sheets=[{a0:0,span:TAU,k:1.0,tone:0.0},{a0:0.4,span:4.4,k:1.035,tone:0.1},{a0:2.9,span:4.0,k:1.07,tone:-0.08},{a0:5.0,span:3.6,k:1.1,tone:0.16}];
+  sheets.forEach((s,si)=>{
+    const slant=2.1, Y0=-1.7, nu=Math.ceil(slant*1.1*Math.sqrt(DENS)), nv=Math.ceil(0.9*s.span*Math.sqrt(DENS)*0.75);
+    for(let i=0;i<nu;i++)for(let j=0;j<nv;j++){
+      const y01=(i+rand())/nu, th=s.a0+(j+rand())/nv*s.span;
+      const rim=0.35+si*0.07+0.12*Math.sin(th*3+si*2); // wavy top edge
+      const y=Y0+y01*(rim-Y0);
+      const fold=1+0.07*Math.sin(th*5+si)+0.03*Math.sin(th*11);
+      const r=(0.1+(y-Y0)*0.46)*fold*s.k;
+      const n=nrm([Math.cos(th),-0.46,Math.sin(th)]);
+      let c=mix(pal.paper,[255,235,245],s.tone>0?s.tone:0); if(s.tone<0)c=mix(c,[120,40,80],-s.tone);
+      c=mix(c,[255,240,248],0.25*sm(0.7,1,y01)*(0.5+0.5*Math.sin(th*7)));
+      add([r*Math.cos(th),y,r*Math.sin(th)],n,c);
+    }
+  });
+  // ribbon band
+  {const nu=14,nv=Math.ceil(TAU*0.5*Math.sqrt(DENS)*1.1);
+   for(let i=0;i<nu*5;i++)for(let j=0;j<nv;j+=1){
+     if(i>=nu)break;const y=-1.22+(i+rand())/nu*0.2,th=(j+rand())/nv*TAU,r=(0.1+(y+1.7)*0.46)*1.15;
+     add([r*Math.cos(th),y,r*Math.sin(th)],nrm([Math.cos(th),-0.3,Math.sin(th)]),[245,242,246]);}}
+
+  // leaves
+  for(let k=0;k<8;k++){
+    const th=k/8*TAU+rand()*0.4, len=0.75+rand()*0.4, wmax=0.1+rand()*0.04;
+    const base=[1.0*Math.cos(th),0.3,1.0*Math.sin(th)], out=[Math.cos(th),0,Math.sin(th)], side=[-Math.sin(th),0,Math.cos(th)];
+    const nu=Math.ceil(len*Math.sqrt(DENS)*1.3),nv=Math.ceil(2*wmax*Math.sqrt(DENS)*1.2);
+    const P=(s,v)=>{const w=wmax*Math.sin(Math.PI*Math.pow(s,0.8));return[
+      base[0]+out[0]*s*len*0.85+side[0]*v*w, base[1]+len*(0.45*s-0.75*s*s)+Math.abs(v)*w*0.3*0, base[2]+out[2]*s*len*0.85+side[2]*v*w]};
+    for(let i=0;i<nu;i++)for(let j=0;j<nv;j++){
+      const s=(i+rand())/nu,v=((j+rand())/nv)*2-1,p=P(s,v);
+      const n=nrm(crs([P(Math.min(1,s+.01),v)[0]-p[0],P(Math.min(1,s+.01),v)[1]-p[1],P(Math.min(1,s+.01),v)[2]-p[2]],[P(s,v+.01)[0]-p[0],P(s,v+.01)[1]-p[1],P(s,v+.01)[2]-p[2]]));
+      let c=mix([30,92,50],[95,165,85],0.5*sm(0.5,1,s)+0.3*(1-Math.abs(v)));
+      if(Math.abs(v)<0.07)c=mix(c,[170,210,130],0.6);
+      add(p,n,c);
+    }
+  }
+
+  // lilies
+  const N=12;
+  for(let k=0;k<N;k++){
+    const f=(k+0.5)/N, ct=1-f*(1-Math.cos(1.4)), st=Math.sqrt(1-ct*ct), ph=k*2.39996+0.5;
+    const w=[st*Math.cos(ph),ct,st*Math.sin(ph)];
+    const c=[w[0]*0.98,0.2+w[1]*0.78,w[2]*0.98];
+    const d=nrm([w[0],w[1]+0.35,w[2]]);
+    lily(c,d,0.82+rand()*0.22,rand,pal,k);
+  }
+  function lily(c,d,size,rand,pal,sid){
+    const a=Math.abs(d[1])<0.9?[0,1,0]:[1,0,0], t1=nrm(crs(a,d)), t2=crs(d,t1), L=0.52*size, spin=rand()*TAU;
+    for(let layer=0;layer<2;layer++)for(let i=0;i<3;i++){
+      const phi=spin+i*TAU/3+layer*TAU/6+(rand()-.5)*0.15;
+      const e=[t1[0]*Math.cos(phi)+t2[0]*Math.sin(phi),t1[1]*Math.cos(phi)+t2[1]*Math.sin(phi),t1[2]*Math.cos(phi)+t2[2]*Math.sin(phi)];
+      const fv=crs(d,e), wmax=(layer?0.165:0.135)*size, curl=0.7+rand()*0.5, seed=sid*10+layer*3+i;
+      const P=(u,v)=>{
+        const ww=wmax*Math.pow(Math.sin(Math.PI*Math.pow(Math.min(1,Math.max(0,u)),0.75)),0.9);
+        const rise=L*(0.5*u-0.85*curl*u*u)+0.35*ww*v*v*(u>0.3?-1:0.4)+0.012*Math.sin(u*20+phi*3)*v*v*(layer?1.6:0.6);
+        const rad=L*u*0.96;
+        return[c[0]+d[0]*rise+e[0]*rad+fv[0]*v*ww, c[1]+d[1]*rise+e[1]*rad+fv[1]*v*ww, c[2]+d[2]*rise+e[2]*rad+fv[2]*v*ww];
+      };
+      const nu=Math.ceil(L*1.3*Math.sqrt(DENS)), nv=Math.ceil(2*wmax*1.15*Math.sqrt(DENS));
+      for(let ii=0;ii<nu;ii++)for(let jj=0;jj<nv;jj++){
+        const u=(ii+rand())/nu, v=((jj+rand())/nv)*2-1, p=P(u,v);
+        const pu=P(Math.min(1,u+.01),v), pv=P(u,v+.02);
+        const n=nrm(crs([pu[0]-p[0],pu[1]-p[1],pu[2]-p[2]],[pv[0]-p[0],pv[1]-p[1],pv[2]-p[2]]));
+        add(p,n,petalColor(u,v,pal,seed));
+      }
+    }
+    // stamens
+    for(let i=0;i<6;i++){
+      const phi=spin+i*TAU/6+0.3, e=[t1[0]*Math.cos(phi)+t2[0]*Math.sin(phi),t1[1]*Math.cos(phi)+t2[1]*Math.sin(phi),t1[2]*Math.cos(phi)+t2[2]*Math.sin(phi)];
+      const S=(s)=>[c[0]+e[0]*0.5*L*s+d[0]*0.5*L*s*(1-0.55*s), c[1]+e[1]*0.5*L*s+d[1]*0.5*L*s*(1-0.55*s), c[2]+e[2]*0.5*L*s+d[2]*0.5*L*s*(1-0.55*s)];
+      for(let s=0;s<1;s+=0.012){
+        const p=S(s);
+        for(let q=0;q<3;q++)add([p[0]+(rand()-.5)*0.012,p[1]+(rand()-.5)*0.012,p[2]+(rand()-.5)*0.012],d,s>0.86?pal.anther:[236,236,190]);
+      }
+      const p0=S(0.86),p1=S(1);
+      for(let q=0;q<70;q++){const s=rand(),r=0.02;add([p0[0]+(p1[0]-p0[0])*s+(rand()-.5)*r,p0[1]+(p1[1]-p0[1])*s+(rand()-.5)*r,p0[2]+(p1[2]-p0[2])*s+(rand()-.5)*r],d,mix(pal.anther,[210,120,40],rand()*0.5));}
+    }
+    // pistil
+    for(let s=0;s<1;s+=0.01){add([c[0]+d[0]*0.55*L*s+(rand()-.5)*.01,c[1]+d[1]*0.55*L*s+(rand()-.5)*.01,c[2]+d[2]*0.55*L*s+(rand()-.5)*.01],d,s>0.93?[245,245,200]:[200,225,140]);}
+  }
+  function petalColor(u,v,pal,seed){
+    const t=Math.abs(v);
+    let c=mix(pal.mid,pal.edge,sm(0.45,1,t)*0.85);
+    c=mix(c,pal.dark,0.45*sm(0.05,0.6,u)*(1-sm(0.2,0.9,t)));
+    c=mix(c,pal.rib,(1-sm(0,0.09,t))*0.7*sm(0.05,0.3,u));
+    const cu=Math.floor(u*9),cv=Math.floor(v*5);
+    if(u>0.14&&u<0.64&&t<0.85&&h2(cu,cv,seed)>0.8){const du=u*9-cu-.5,dv=v*5-cv-.5;if(du*du+dv*dv<0.2)c=mix(c,pal.spot,0.85);}
+    c=mix(c,pal.throat,1-sm(0,0.26,u));
+    c=mix(c,pal.edge,0.35*sm(0.8,1,u));
+    return c;
+  }
+  return new Float32Array(pts);
+}
+</script>
+
+<script>
+// ---------- renderer ----------
+const stage=document.getElementById('stage'),cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const stored=(()=>{try{return self.claude?.hot?.data||{}}catch(e){return{}}})();
+let palName=stored.pal||'pink', seed=stored.seed||7, csCss=stored.cs||7, auto=stored.auto!==false;
+let W,H,cs,cols,rows,zb,R,G,B,img,u32,pat,dpr;
+let yaw=0.6,pitch=0.14;
+const D=8,L=nrm([-0.45,0.65,0.62]);
+
+// puffy 3D heart that floats beside the bouquet
+function buildHeart(){
+  const rand=rng(99),pts=[],sc=0.55/16,T=0.3,M=Math.ceil(2.2*DENS*1.5);
+  for(let i=0;i<M;i++){
+    const t=rand()*TAU,s=Math.sqrt(rand());
+    const hx=16*Math.pow(Math.sin(t),3),hy=13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+    const x=s*hx*sc,y=(s*hy+2.5)*sc,q=Math.sqrt(1-s*s),sg=rand()<0.5?-1:1,z=sg*T*q;
+    const n=nrm([s*hx/16,(s*hy+2.5)/16,sg*q*1.5]);
+    let c=mix([228,38,92],[255,150,185],sm(0.8,1,s)*0.8);
+    if(sg>0&&x<0&&y>0.05)c=mix(c,[255,200,215],0.35*(1-s));
+    pts.push(x,y,z,n[0],n[1],n[2],c[0],c[1],c[2]);
+  }
+  return new Float32Array(pts);
+}
+
+// layers: the bouquet, and the heart
+let layers=[],NW=0,WT,WS,WDL,WDR,WCS,WLY,VIS,anim0=performance.now();
+const WORD='love mai';
+function prepare(){
+  const defs=[
+    {P:build(palName,seed),vs:0.2,ox:0,oy:0,kind:'bouquet'},
+    {P:buildHeart(),vs:0.11,ox:1.3,oy:0.95,kind:'heart'}
+  ];
+  const wt=[],ws=[],wdl=[],wdr=[],wcs=[],wly=[];
+  layers=defs.map((d,li)=>{
+    const N=d.P.length/9,map=new Map(),vox=new Int32Array(N),acc=[],w0=wt.length/3;
+    for(let i=0,o=0;i<N;i++,o+=9){
+      const key=(Math.floor(d.P[o]/d.vs)+50)*10000+(Math.floor(d.P[o+1]/d.vs)+50)*100+(Math.floor(d.P[o+2]/d.vs)+50);
+      let id=map.get(key);
+      if(id===undefined){id=acc.length;map.set(key,id);acc.push([0,0,0,0,0,0,0])}
+      const a=acc[id];a[0]+=d.P[o];a[1]+=d.P[o+1];a[2]+=d.P[o+2];a[3]+=d.P[o+6];a[4]+=d.P[o+7];a[5]+=d.P[o+8];a[6]++;
+      vox[i]=w0+id;
+    }
+    for(const a of acc){
+      const n=a[6],ty=a[1]/n;
+      wt.push(a[0]/n,ty,a[2]/n);
+      const ang=Math.random()*TAU,rr=(d.kind==='heart'?2.6:2.6)+Math.random()*2.6;
+      ws.push(Math.cos(ang)*rr*1.3,Math.sin(ang)*rr*0.9+0.2,(Math.random()-.5)*4);
+      if(d.kind==='heart'){wdl.push(3.6+Math.random()*1.7);wdr.push(1.3+Math.random()*1.1)}
+      else{const yn=Math.min(1,Math.max(0,(ty+1.7)/3.4));wdl.push(0.6+yn*1.8+Math.random()*0.7);wdr.push(1.1+Math.random()*0.9)}
+      const k=d.kind==='heart'?1.1:1.15;
+      wcs.push(`rgb(${Math.min(255,a[3]/n*k+25)|0},${Math.min(255,a[4]/n*k+25)|0},${Math.min(255,a[5]/n*k+25)|0})`);
+      wly.push(li);
+    }
+    return {P:d.P,N,vox,ox:d.ox,oy:d.oy,kind:d.kind,ca:1,sa:0,bs:1};
+  });
+  NW=wcs.length;WT=Float32Array.from(wt);WS=Float32Array.from(ws);WDL=Float32Array.from(wdl);WDR=Float32Array.from(wdr);WCS=wcs;WLY=Uint8Array.from(wly);VIS=new Float32Array(NW);
+  anim0=performance.now();
+}
+prepare();
+
+function setup(){
+  dpr=Math.min(2,window.devicePixelRatio||1);
+  W=Math.floor(stage.clientWidth*dpr);H=Math.floor(stage.clientHeight*dpr);
+  cv.width=W;cv.height=H;
+  cs=Math.max(3,Math.round(csCss*dpr));
+  cols=Math.ceil(W/cs);rows=Math.ceil(H/cs);
+  zb=new Float32Array(cols*rows);R=new Float32Array(cols*rows);G=new Float32Array(cols*rows);B=new Float32Array(cols*rows);
+  img=ctx.createImageData(W,H);u32=new Uint32Array(img.data.buffer);
+  pat=new Float32Array(cs*cs);const th=Math.max(0,Math.round(cs/9));
+  for(let y=0;y<cs;y++)for(let x=0;x<cs;x++){
+    let m=0.72;
+    if(Math.abs(x-y)<=th||Math.abs(x+y-(cs-1))<=th)m=1.18;
+    if(x===cs-1||y===cs-1)m=0.28;
+    pat[y*cs+x]=m;
+  }
+}
+const BG=(7)|(5<<8)|(10<<16)|(255<<24);
+function frame(){
+  if(auto)yaw+=0.006;
+  const cb=Math.cos(pitch),sb=Math.sin(pitch);
+  const S=Math.min(H*0.9/4.0,W*0.92/3.3), cx=W/2-0.32*S, cy=H*0.47, yc=-0.15;
+  const T=(performance.now()-anim0)/1000;
+  for(const Ly of layers){
+    const a=Ly.kind==='heart'?Math.sin(yaw*0.9)*0.75:yaw;
+    Ly.ca=Math.cos(a);Ly.sa=Math.sin(a);
+    Ly.bs=Ly.kind==='heart'&&T>5.2?1+0.05*Math.pow(Math.max(0,Math.sin(T*4.2)),3):1;
+  }
+  zb.fill(-1e9);
+  for(let w=0;w<NW;w++)VIS[w]=Math.min(1,Math.max(0,(T-WDL[w]-WDR[w])/0.45));
+  for(const Ly of layers){
+    const P=Ly.P,N=Ly.N,vox=Ly.vox,ca=Ly.ca,sa=Ly.sa,bs=Ly.bs,ox=Ly.ox,oy=Ly.oy;
+    for(let i=0,o=0;i<N;i++,o+=9){
+      const vis=VIS[vox[i]];
+      if(vis<=0)continue;
+      const x=P[o]*bs,y=P[o+1]*bs,z=P[o+2]*bs;
+      const x1=x*ca+z*sa+ox,z1=-x*sa+z*ca;
+      const y2=y*cb-z1*sb+oy,z2=y*sb+z1*cb;
+      const k=D/(D-z2);
+      const gx=((cx+x1*k*S)/cs)|0,gy=((cy-(y2-yc)*k*S)/cs)|0;
+      if(gx<0||gy<0||gx>=cols||gy>=rows)continue;
+      const idx=gy*cols+gx;
+      if(z2<=zb[idx])continue;
+      zb[idx]=z2;
+      const nx=P[o+3],ny=P[o+4],nz=P[o+5];
+      const nx1=nx*ca+nz*sa,nz1=-nx*sa+nz*ca,ny2=ny*cb-nz1*sb,nz2=ny*sb+nz1*cb;
+      const dd=Math.abs(nx1*L[0]+ny2*L[1]+nz2*L[2]);
+      const sh=(0.4+0.85*dd)*(0.7+0.3*Math.min(1,Math.max(0,(z2+1.6)/3.2)))*(1+(1-vis)*0.9);
+      R[idx]=P[o+6]*sh;G[idx]=P[o+7]*sh;B[idx]=P[o+8]*sh;
+    }
+  }
+  for(let gy=0;gy<rows;gy++){
+    const y0=gy*cs,yEnd=Math.min(cs,H-y0);
+    for(let gx=0;gx<cols;gx++){
+      const idx=gy*cols+gx,x0=gx*cs,xEnd=Math.min(cs,W-x0),has=zb[idx]>-1e8;
+      const r=R[idx],g=G[idx],b=B[idx];
+      for(let py=0;py<yEnd;py++){
+        let q=(y0+py)*W+x0;
+        for(let px=0;px<xEnd;px++,q++){
+          if(!has){u32[q]=BG;continue}
+          const m=pat[py*cs+px];
+          const rr=Math.min(255,r*m),gg=Math.min(255,g*m),bb=Math.min(255,b*m);
+          u32[q]=(rr|0)|((gg|0)<<8)|((bb|0)<<16)|(255<<24);
+        }
+      }
+    }
+  }
+  ctx.putImageData(img,0,0);
+  // flying words
+  const fs0=Math.max(8*dpr,cs*1.45);
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  for(let w=0;w<NW;w++){
+    const p=Math.min(1,Math.max(0,(T-WDL[w])/WDR[w])),after=T-WDL[w]-WDR[w];
+    if(after>0.5)continue;
+    const Ly=layers[WLY[w]],ca=Ly.ca,sa=Ly.sa;
+    const e=1-Math.pow(1-p,3),wob=(1-e)*Math.sin(T*2+w)*0.35,bob=p<=0?Math.sin(T*1.5+w*1.7)*0.06:0;
+    const tx=WT[w*3],ty=WT[w*3+1],tz=WT[w*3+2],sx0=WS[w*3],sy0=WS[w*3+1],sz0=WS[w*3+2];
+    const x=sx0+(tx-sx0)*e+wob,y=sy0+(ty-sy0)*e+bob+wob*0.6,z=sz0+(tz-sz0)*e;
+    const x1=x*ca+z*sa+Ly.ox,z1=-x*sa+z*ca,y2=y*cb-z1*sb+Ly.oy,z2=y*sb+z1*cb;
+    const k=D/(D-z2);
+    if(k<=0)continue;
+    const alpha=after>0?1-after/0.5:(0.45+0.55*e);
+    ctx.globalAlpha=Math.max(0,alpha)*Math.min(1,0.55+k*0.4);
+    ctx.fillStyle=p>=1?'#fff':WCS[w];
+    ctx.font=Math.round(fs0*k)+'px system-ui,sans-serif';
+    ctx.fillText(WORD,cx+x1*k*S,cy-(y2-yc)*k*S);
+  }
+  ctx.globalAlpha=1;
+  requestAnimationFrame(frame);
+}
+
+// ---------- interaction ----------
+let drag=null;
+stage.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};stage.setPointerCapture(e.pointerId)});
+stage.addEventListener('pointermove',e=>{if(!drag)return;yaw+=(e.clientX-drag.x)*0.01;pitch=Math.max(-0.6,Math.min(0.8,pitch+(e.clientY-drag.y)*0.006));drag={x:e.clientX,y:e.clientY}});
+const end=()=>{drag=null};stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+function save(){try{self.claude?.hot?.snapshot(()=>({pal:palName,seed,cs:csCss,auto}))}catch(e){}}
+function rebuild(){prepare();save()}
+document.querySelectorAll('#sw button').forEach(b=>b.addEventListener('click',()=>{
+  palName=b.dataset.p;document.querySelectorAll('#sw button').forEach(x=>x.setAttribute('aria-pressed',x===b));rebuild();
+}));
+document.getElementById('re').addEventListener('click',()=>{seed=Math.floor(Math.random()*1e6);rebuild()});
+document.getElementById('replay').addEventListener('click',()=>{anim0=performance.now()});
+const spinBtn=document.getElementById('spin');
+spinBtn.addEventListener('click',()=>{auto=!auto;spinBtn.setAttribute('aria-pressed',auto);save()});
+const csIn=document.getElementById('cs');
+csIn.addEventListener('input',()=>{csCss=+csIn.value;setup();save()});
+addEventListener('resize',setup);
+
+// restore UI state
+csIn.value=csCss;spinBtn.setAttribute('aria-pressed',auto);
+document.querySelectorAll('#sw button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.p===palName));
+setup();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
